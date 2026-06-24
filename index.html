@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Seguimiento de Consultas — Viajes TDH</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Inter', system-ui, sans-serif; background: #F8F7F4; color: #1a1a1a; min-height: 100vh; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <script type="text/babel">
+    const { useState, useEffect, useCallback } = React;
+
+    const SUPABASE_URL = "https://nhuxfcnchrzigrdksdcp.supabase.co";
+    const SUPABASE_KEY = "sb_publishable_rA_loUGx340iLg7ipsprxw_HQNuk5zT";
+
+    const headers = {
+      "Content-Type": "application/json",
+      "apikey": SUPABASE_KEY,
+      "Authorization": `Bearer ${SUPABASE_KEY}`,
+      "Prefer": "return=representation",
+    };
+
+    async function sbGet(table, params = "") {
+      const r = await fetch(`${SUPABASE_URL}/rest/v1/${table}?${params}`, { headers });
+      if (!r.ok) throw new Error(await r.text());
+      return r.json();
+    }
+    async function sbPost(table, body) {
+      const r = await fetch(`${SUPABASE_URL}/rest/v1/${table}`, { method: "POST", headers, body: JSON.stringify(body) });
+      if (!r.ok) throw new Error(await r.text());
+      return r.json();
+    }
+    async function sbPatch(table, id, body) {
+      const r = await fetch(`${SUPABASE_URL}/rest/v1/${table}?id=eq.${id}`, { method: "PATCH", headers, body: JSON.stringify(body) });
+      if (!r.ok) throw new Error(await r.text());
+      return r.json();
+    }
+
+    const ESTADOS = {
+      pendiente: { label: "Pendiente", color: "#F59E0B", bg: "#FEF3C7" },
+      contactado: { label: "Contactado", color: "#3B82F6", bg: "#EFF6FF" },
+      en_seguimiento: { label: "En seguimiento", color: "#8B5CF6", bg: "#F5F3FF" },
+      cerrado: { label: "Cerrado", color: "#10B981", bg: "#ECFDF5" },
+      perdido: { label: "Perdido", color: "#EF4444", bg: "#FEF2F2" },
+    };
+
+    const CADENCIA = [
+      { numero: 0, dia: 0,  label: "Derivación",   descripcion: "Consulta recibida por el asesor" },
+      { numero: 1, dia: 1,  label: "1er contacto", descripcion: "Presentarse y confirmar la consulta" },
+      { numero: 2, dia: 3,  label: "Recontacto 1", descripcion: "Enviar propuesta o destino sugerido" },
+      { numero: 3, dia: 7,  label: "Recontacto 2", descripcion: "Seguimiento liviano, novedad del destino" },
+      { numero: 4, dia: 14, label: "Recontacto 3", descripcion: "Último intento activo, urgencia real" },
+      { numero: 5, dia: 30, label: "Cierre",        descripcion: "Archivar o pasar a comunicación pasiva" },
+    ];
+
+    const ASESORES = ["María García", "Juan López", "Ana Martínez", "Carlos Ruiz", "Laura Sánchez"];
+    const HOY = new Date().toISOString().split("T")[0];
+
+    function diasDesde(dateStr) {
+      if (!dateStr) return null;
+      const desde = new Date(dateStr);
+      const hoy = new Date(HOY);
+      return Math.floor((hoy - desde) / (1000 * 60 * 60 * 24));
+    }
+
+    function formatFecha(dateStr) {
+      if (!dateStr) return "-";
+      const [y, m, d] = dateStr.split("-");
+      return `${d}/${m}/${y}`;
+    }
+
+    function getCadenciaStatus(consulta) {
+      const diasDerivacion = diasDesde(consulta.fecha_derivacion);
+      const cantContactos = (consulta.contactos || []).length;
+      if (["cerrado", "perdido"].includes(consulta.estado)) return null;
+      let pasoEsperado = 0;
+      for (let i = CADENCIA.length - 1; i >= 0; i--) {
+        if (diasDerivacion >= CADENCIA[i].dia) { pasoEsperado = i; break; }
+      }
+      const pasoReal = Math.min(cantContactos, CADENCIA.length - 1);
+      const proximoPaso = CADENCIA[Math.min(pasoReal + 1, CADENCIA.length - 1)];
+      const diasHastaProximo = proximoPaso ? Math.max(0, proximoPaso.dia - diasDerivacion) : null;
+      const atrasado = pasoReal < pasoEsperado;
+      const diasAtraso = atrasado ? Math.abs(diasDerivacion - CADENCIA[Math.min(pasoReal + 1, pasoEsperado)].dia) : 0;
+      return { pasoEsperado, pasoReal, atrasado, diasAtraso, diasHastaProximo, proximoPaso };
+    }
+
+    function BarraCadencia({ consulta }) {
+      const status = getCadenciaStatus(consulta);
+      if (!status) return null;
+      const { pasoReal, atrasado, diasAtraso, diasHastaProximo, proximoPaso } = status;
+      return (
+        <div style={{ marginTop: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: "#374151", textTransform: "uppercase", letterSpacing: "0.05em" }}>Cadencia de seguimiento</span>
+            {atrasado ? (
+              <span style={{ fontSize: 11, background: "#FEE2E2", color: "#DC2626", padding: "2px 8px", borderRadius: 4, fontWeight: 700 }}>⚠ {diasAtraso}d de atraso</span>
+            ) : proximoPaso && diasHastaProximo !== null && (
+              <span style={{ fontSize: 11, background: "#ECFDF5", color: "#059669", padding: "2px 8px", borderRadius: 4, fontWeight: 700 }}>
+                {diasHastaProximo === 0 ? "📌 Contactar hoy" : `Próximo en ${diasHastaProximo}d`}
+              </span>
+            )}
+          </div>
+          <div style={{ display: "flex", alignItems: "center" }}>
+            {CADENCIA.map((paso, i) => {
+              const hecho = pasoReal >= i;
+              const atrasadoEste = atrasado && i === pasoReal + 1;
+              return (
+                <div key={i} style={{ display: "flex", alignItems: "center", flex: i < CADENCIA.length - 1 ? 1 : 0 }}>
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
+                    <div title={`${paso.label}: ${paso.descripcion}`} style={{
+                      width: 28, height: 28, borderRadius: "50%",
+                      background: hecho ? "#6366F1" : atrasadoEste ? "#FEE2E2" : "#E5E7EB",
+                      border: `2px solid ${hecho ? "#6366F1" : atrasadoEste ? "#EF4444" : "#D1D5DB"}`,
+                      display: "flex", alignItems: "center", justifyContent: "center",
+                      fontSize: 11, fontWeight: 700, color: hecho ? "#fff" : atrasadoEste ? "#EF4444" : "#9CA3AF", flexShrink: 0,
+                    }}>
+                      {hecho ? "✓" : i}
+                    </div>
+                    <div style={{ fontSize: 9, color: hecho ? "#6366F1" : atrasadoEste ? "#EF4444" : "#9CA3AF", marginTop: 3, whiteSpace: "nowrap", fontWeight: hecho ? 700 : 400 }}>{paso.label}</div>
+                    <div style={{ fontSize: 8, color: "#C4B5A0", marginTop: 1 }}>día {paso.dia}</div>
+                  </div>
+                  {i < CADENCIA.length - 1 && <div style={{ flex: 1, height: 2, background: pasoReal > i ? "#6366F1" : "#E5E7EB", margin: "0 2px", marginBottom: 20 }} />}
+                </div>
+              );
+            })}
+          </div>
+          {proximoPaso && pasoReal < CADENCIA.length - 1 && (
+            <div style={{ marginTop: 10, background: atrasado ? "#FEF2F2" : "#F0F9FF", border: `1px solid ${atrasado ? "#FECACA" : "#BAE6FD"}`, borderRadius: 7, padding: "8px 12px", display: "flex", gap: 8 }}>
+              <span style={{ fontSize: 14 }}>{atrasado ? "🔴" : "💡"}</span>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 700, color: atrasado ? "#DC2626" : "#0369A1", marginBottom: 1 }}>{atrasado ? "Acción vencida:" : "Próxima acción:"} {proximoPaso.label}</div>
+                <div style={{ fontSize: 11, color: "#6B7280" }}>{proximoPaso.descripcion}</div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    function App() {
+      const [consultas, setConsultas] = useState([]);
+      const [loading, setLoading] = useState(true);
+      const [error, setError] = useState(null);
+      const [vista, setVista] = useState("lista");
+      const [consultaActiva, setConsultaActiva] = useState(null);
+      const [filtroAsesor, setFiltroAsesor] = useState("todos");
+      const [filtroEstado, setFiltroEstado] = useState("todos");
+      const [busqueda, setBusqueda] = useState("");
+      const [showFormContacto, setShowFormContacto] = useState(false);
+      const [nuevoContacto, setNuevoContacto] = useState({ fecha: HOY, tipo: "Llamada", nota: "" });
+      const [saving, setSaving] = useState(false);
+      const [formNueva, setFormNueva] = useState({
+        nombre: "", telefono: "", email: "", asesor: ASESORES[0],
+        motivo_consulta: "", destino: "", fecha_derivacion: HOY,
+      });
+
+      const cargarConsultas = useCallback(async () => {
+        try {
+          setLoading(true);
+          const data = await sbGet("consultas", "order=created_at.desc");
+          const contactosAll = await sbGet("contactos", "order=fecha.asc");
+          const merged = data.map(c => ({ ...c, contactos: contactosAll.filter(ct => ct.consulta_id === c.id) }));
+          setConsultas(merged);
+          setError(null);
+        } catch (e) {
+          setError("No se pudo conectar con la base de datos.");
+        } finally {
+          setLoading(false);
+        }
+      }, []);
+
+      useEffect(() => { cargarConsultas(); }, [cargarConsultas]);
+
+      async function crearConsulta() {
+        if (!formNueva.nombre.trim()) return;
+        setSaving(true);
+        try {
+          await sbPost("consultas", { ...formNueva, estado: "pendiente" });
+          await cargarConsultas();
+          setVista("lista");
+          setFormNueva({ nombre: "", telefono: "", email: "", asesor: ASESORES[0], motivo_consulta: "", destino: "", fecha_derivacion: HOY });
+        } catch (e) { alert("Error al guardar."); }
+        setSaving(false);
+      }
+
+      async function agregarContacto() {
+        if (!nuevoContacto.nota.trim()) return;
+        setSaving(true);
+        try {
+          await sbPost("contactos", { ...nuevoContacto, consulta_id: consultaActiva.id });
+          const nuevoEstado = consultaActiva.estado === "pendiente" ? "contactado" : consultaActiva.estado;
+          if (nuevoEstado !== consultaActiva.estado) await sbPatch("consultas", consultaActiva.id, { estado: nuevoEstado });
+          const contactosActualizados = await sbGet("contactos", `consulta_id=eq.${consultaActiva.id}&order=fecha.asc`);
+          setConsultaActiva({ ...consultaActiva, estado: nuevoEstado, contactos: contactosActualizados });
+          await cargarConsultas();
+          setNuevoContacto({ fecha: HOY, tipo: "Llamada", nota: "" });
+          setShowFormContacto(false);
+        } catch (e) { alert("Error al guardar contacto."); }
+        setSaving(false);
+      }
+
+      async function cambiarEstado(id, nuevoEstado) {
+        try {
+          await sbPatch("consultas", id, { estado: nuevoEstado });
+          setConsultas(prev => prev.map(c => c.id === id ? { ...c, estado: nuevoEstado } : c));
+          if (consultaActiva?.id === id) setConsultaActiva(prev => ({ ...prev, estado: nuevoEstado }));
+        } catch (e) { alert("Error al cambiar estado."); }
+      }
+
+      function abrirDetalle(c) { setConsultaActiva(c); setVista("detalle"); setShowFormContacto(false); }
+
+      const consultasFiltradas = consultas.filter(c => {
+        if (filtroAsesor !== "todos" && c.asesor !== filtroAsesor) return false;
+        if (filtroEstado !== "todos" && c.estado !== filtroEstado) return false;
+        if (busqueda) {
+          const q = busqueda.toLowerCase();
+          if (!c.nombre.toLowerCase().includes(q) && !(c.motivo_consulta||"").toLowerCase().includes(q) && !(c.destino||"").toLowerCase().includes(q)) return false;
+        }
+        return true;
+      }).sort((a, b) => {
+        const sa = getCadenciaStatus(a), sb = getCadenciaStatus(b);
+        if (sa?.atrasado && !sb?.atrasado) return -1;
+        if (!sa?.atrasado && sb?.atrasado) return 1;
+        return 0;
+      });
+
+      const stats = {
+        total: consultas.filter(c => !["cerrado","perdido"].includes(c.estado)).length,
+        atrasados: consultas.filter(c => getCadenciaStatus(c)?.atrasado).length,
+        hoy: consultas.filter(c => { const s = getCadenciaStatus(c); return s && !s.atrasado && s.diasHastaProximo === 0; }).length,
+        cerrados: consultas.filter(c => c.estado === "cerrado").length,
+      };
+
+      if (loading) return (
+        <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#F8F7F4" }}>
+          <div style={{ textAlign: "center", color: "#6B7280" }}>
+            <div style={{ fontSize: 40, marginBottom: 12 }}>✈️</div>
+            <div style={{ fontSize: 16, fontWeight: 600 }}>Cargando consultas...</div>
+          </div>
+        </div>
+      );
+
+      if (error) return (
+        <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#F8F7F4" }}>
+          <div style={{ textAlign: "center", color: "#EF4444", background: "#fff", padding: 32, borderRadius: 12, boxShadow: "0 2px 8px rgba(0,0,0,0.1)" }}>
+            <div style={{ fontSize: 40, marginBottom: 12 }}>⚠️</div>
+            <div style={{ fontSize: 15, fontWeight: 600 }}>{error}</div>
+            <button onClick={cargarConsultas} style={{ marginTop: 16, background: "#6366F1", color: "#fff", border: "none", borderRadius: 7, padding: "8px 20px", cursor: "pointer", fontWeight: 600, fontSize: 14 }}>Reintentar</button>
+          </div>
+        </div>
+      );
+
+      return (
+        <div style={{ fontFamily: "Inter, system-ui, sans-serif", minHeight: "100vh", background: "#F8F7F4" }}>
+          <div style={{ background: "#1C1C2E", padding: "0 24px", display: "flex", alignItems: "center", justifyContent: "space-between", height: 56 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <div style={{ width: 28, height: 28, background: "#6366F1", borderRadius: 6, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 16 }}>✈️</div>
+              <span style={{ color: "#fff", fontWeight: 600, fontSize: 15 }}>Seguimiento — Viajes TDH</span>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button onClick={cargarConsultas} style={{ background: "rgba(255,255,255,0.1)", color: "#fff", border: "none", borderRadius: 6, padding: "7px 12px", fontSize: 14, cursor: "pointer" }}>↻</button>
+              <button onClick={() => setVista(vista === "nueva" ? "lista" : "nueva")} style={{ background: "#6366F1", color: "#fff", border: "none", borderRadius: 6, padding: "7px 14px", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>+ Nueva consulta</button>
+            </div>
+          </div>
+
+          <div style={{ maxWidth: 980, margin: "0 auto", padding: "24px 16px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginBottom: 24 }}>
+              {[
+                { label: "Activas", value: stats.total, color: "#6366F1", icon: "📋" },
+                { label: "Con atraso", value: stats.atrasados, color: "#EF4444", icon: "🔴" },
+                { label: "Contactar hoy", value: stats.hoy, color: "#F59E0B", icon: "📌" },
+                { label: "Cerradas", value: stats.cerrados, color: "#10B981", icon: "✅" },
+              ].map(s => (
+                <div key={s.label} style={{ background: "#fff", borderRadius: 10, padding: "14px 18px", borderTop: `3px solid ${s.color}`, boxShadow: "0 1px 3px rgba(0,0,0,0.06)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <div style={{ fontSize: 26, fontWeight: 700, color: s.color }}>{s.value}</div>
+                    <span style={{ fontSize: 18 }}>{s.icon}</span>
+                  </div>
+                  <div style={{ fontSize: 12, color: "#6B7280", marginTop: 2 }}>{s.label}</div>
+                </div>
+              ))}
+            </div>
+
+            {vista === "nueva" && (
+              <div style={{ background: "#fff", borderRadius: 12, padding: 24, boxShadow: "0 1px 4px rgba(0,0,0,0.08)", marginBottom: 24 }}>
+                <h2 style={{ margin: "0 0 20px", fontSize: 17, fontWeight: 700 }}>Nueva consulta derivada</h2>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+                  {[
+                    { label: "Nombre completo *", key: "nombre", type: "text" },
+                    { label: "Teléfono", key: "telefono", type: "text" },
+                    { label: "Email", key: "email", type: "email" },
+                    { label: "Destino", key: "destino", type: "text" },
+                    { label: "Motivo / detalle", key: "motivo_consulta", type: "text" },
+                    { label: "Fecha de derivación", key: "fecha_derivacion", type: "date" },
+                  ].map(f => (
+                    <div key={f.key}>
+                      <label style={{ fontSize: 12, fontWeight: 600, color: "#374151", display: "block", marginBottom: 4 }}>{f.label}</label>
+                      <input type={f.type} value={formNueva[f.key]}
+                        onChange={e => setFormNueva({ ...formNueva, [f.key]: e.target.value })}
+                        style={{ width: "100%", border: "1px solid #E5E7EB", borderRadius: 7, padding: "8px 10px", fontSize: 14, outline: "none", boxSizing: "border-box" }} />
+                    </div>
+                  ))}
+                  <div>
+                    <label style={{ fontSize: 12, fontWeight: 600, color: "#374151", display: "block", marginBottom: 4 }}>Asesor asignado</label>
+                    <select value={formNueva.asesor} onChange={e => setFormNueva({ ...formNueva, asesor: e.target.value })}
+                      style={{ width: "100%", border: "1px solid #E5E7EB", borderRadius: 7, padding: "8px 10px", fontSize: 14, outline: "none", background: "#fff" }}>
+                      {ASESORES.map(a => <option key={a}>{a}</option>)}
+                    </select>
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 10, marginTop: 20 }}>
+                  <button onClick={crearConsulta} disabled={saving} style={{ background: "#6366F1", color: "#fff", border: "none", borderRadius: 7, padding: "9px 20px", fontSize: 14, fontWeight: 600, cursor: "pointer", opacity: saving ? 0.7 : 1 }}>
+                    {saving ? "Guardando..." : "Guardar consulta"}
+                  </button>
+                  <button onClick={() => setVista("lista")} style={{ background: "#F3F4F6", color: "#374151", border: "none", borderRadius: 7, padding: "9px 20px", fontSize: 14, cursor: "pointer" }}>Cancelar</button>
+                </div>
+              </div>
+            )}
+
+            {vista === "detalle" && consultaActiva && (
+              <div>
+                <button onClick={() => { setVista("lista"); cargarConsultas(); }} style={{ background: "none", border: "none", color: "#6366F1", fontSize: 13, cursor: "pointer", marginBottom: 14, padding: 0, fontWeight: 600 }}>← Volver a la lista</button>
+                <div style={{ background: "#fff", borderRadius: 12, padding: 24, boxShadow: "0 1px 4px rgba(0,0,0,0.08)", marginBottom: 16 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 12 }}>
+                    <div>
+                      <h2 style={{ margin: "0 0 4px", fontSize: 20, fontWeight: 700 }}>{consultaActiva.nombre}</h2>
+                      <div style={{ color: "#6B7280", fontSize: 13 }}>
+                        {consultaActiva.destino && <span style={{ background: "#EEF2FF", color: "#6366F1", borderRadius: 4, padding: "1px 7px", fontWeight: 600, marginRight: 8 }}>✈ {consultaActiva.destino}</span>}
+                        {consultaActiva.motivo_consulta}
+                      </div>
+                      <div style={{ marginTop: 8, display: "flex", gap: 12, fontSize: 13, color: "#374151" }}>
+                        {consultaActiva.telefono && <span>📞 {consultaActiva.telefono}</span>}
+                        {consultaActiva.email && <span>✉️ {consultaActiva.email}</span>}
+                      </div>
+                    </div>
+                    <div style={{ textAlign: "right" }}>
+                      <div style={{ fontSize: 12, color: "#9CA3AF", marginBottom: 4 }}>Asesor: <strong style={{ color: "#374151" }}>{consultaActiva.asesor}</strong></div>
+                      <div style={{ fontSize: 12, color: "#9CA3AF", marginBottom: 8 }}>Derivado el {formatFecha(consultaActiva.fecha_derivacion)}</div>
+                      <select value={consultaActiva.estado} onChange={e => cambiarEstado(consultaActiva.id, e.target.value)}
+                        style={{ background: ESTADOS[consultaActiva.estado].bg, color: ESTADOS[consultaActiva.estado].color, border: `1px solid ${ESTADOS[consultaActiva.estado].color}`, borderRadius: 6, padding: "5px 10px", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
+                        {Object.entries(ESTADOS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+                      </select>
+                    </div>
+                  </div>
+                  <BarraCadencia consulta={consultaActiva} />
+                </div>
+
+                <div style={{ background: "#fff", borderRadius: 12, padding: 24, boxShadow: "0 1px 4px rgba(0,0,0,0.08)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
+                    <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700 }}>
+                      Historial de contactos
+                      <span style={{ marginLeft: 8, background: "#F3F4F6", color: "#374151", borderRadius: 10, padding: "2px 8px", fontSize: 12, fontWeight: 600 }}>{(consultaActiva.contactos||[]).length}</span>
+                    </h3>
+                    <button onClick={() => setShowFormContacto(!showFormContacto)} style={{ background: "#6366F1", color: "#fff", border: "none", borderRadius: 6, padding: "7px 14px", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>+ Registrar contacto</button>
+                  </div>
+                  {showFormContacto && (
+                    <div style={{ background: "#F8F7FF", border: "1px solid #E0E7FF", borderRadius: 10, padding: 16, marginBottom: 20 }}>
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
+                        <div>
+                          <label style={{ fontSize: 12, fontWeight: 600, color: "#374151", display: "block", marginBottom: 4 }}>Fecha</label>
+                          <input type="date" value={nuevoContacto.fecha} onChange={e => setNuevoContacto({ ...nuevoContacto, fecha: e.target.value })}
+                            style={{ width: "100%", border: "1px solid #C7D2FE", borderRadius: 6, padding: "7px 10px", fontSize: 13, boxSizing: "border-box" }} />
+                        </div>
+                        <div>
+                          <label style={{ fontSize: 12, fontWeight: 600, color: "#374151", display: "block", marginBottom: 4 }}>Canal</label>
+                          <select value={nuevoContacto.tipo} onChange={e => setNuevoContacto({ ...nuevoContacto, tipo: e.target.value })}
+                            style={{ width: "100%", border: "1px solid #C7D2FE", borderRadius: 6, padding: "7px 10px", fontSize: 13, background: "#fff" }}>
+                            {["Llamada", "WhatsApp", "Email", "Reunión", "Otro"].map(t => <option key={t}>{t}</option>)}
+                          </select>
+                        </div>
+                      </div>
+                      <textarea value={nuevoContacto.nota} onChange={e => setNuevoContacto({ ...nuevoContacto, nota: e.target.value })}
+                        rows={3} placeholder="¿Qué pasó? ¿Cuál fue el resultado?"
+                        style={{ width: "100%", border: "1px solid #C7D2FE", borderRadius: 6, padding: "8px 10px", fontSize: 13, resize: "vertical", boxSizing: "border-box" }} />
+                      <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+                        <button onClick={agregarContacto} disabled={saving} style={{ background: "#6366F1", color: "#fff", border: "none", borderRadius: 6, padding: "7px 16px", fontSize: 13, fontWeight: 600, cursor: "pointer", opacity: saving ? 0.7 : 1 }}>{saving ? "Guardando..." : "Guardar"}</button>
+                        <button onClick={() => setShowFormContacto(false)} style={{ background: "#fff", border: "1px solid #E5E7EB", borderRadius: 6, padding: "7px 16px", fontSize: 13, cursor: "pointer" }}>Cancelar</button>
+                      </div>
+                    </div>
+                  )}
+                  {(consultaActiva.contactos||[]).length === 0 ? (
+                    <div style={{ textAlign: "center", padding: "30px 0", color: "#9CA3AF", fontSize: 14 }}>
+                      <div style={{ fontSize: 32, marginBottom: 8 }}>📋</div>
+                      Aún no hay contactos registrados
+                    </div>
+                  ) : (
+                    <div style={{ position: "relative" }}>
+                      <div style={{ position: "absolute", left: 16, top: 8, bottom: 8, width: 2, background: "#E5E7EB" }} />
+                      {[...(consultaActiva.contactos||[])].reverse().map((c, i, arr) => {
+                        const esElPrimero = i === arr.length - 1;
+                        const iconos = { Llamada: "📞", WhatsApp: "💬", Email: "✉️", "Reunión": "🤝", Otro: "📌" };
+                        const numero = arr.length - i;
+                        return (
+                          <div key={i} style={{ display: "flex", gap: 16, marginBottom: i < arr.length - 1 ? 20 : 0, position: "relative" }}>
+                            <div style={{ width: 32, height: 32, borderRadius: "50%", background: esElPrimero ? "#FEF3C7" : "#EFF6FF", border: `2px solid ${esElPrimero ? "#F59E0B" : "#6366F1"}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, fontSize: 14, zIndex: 1 }}>
+                              {iconos[c.tipo] || "📌"}
+                            </div>
+                            <div style={{ flex: 1, background: "#F9FAFB", borderRadius: 8, padding: "10px 14px", marginTop: 4 }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                                <span style={{ fontSize: 13, fontWeight: 600, color: "#374151" }}>
+                                  {c.tipo}
+                                  {esElPrimero
+                                    ? <span style={{ marginLeft: 6, fontSize: 10, background: "#FEF3C7", color: "#92400E", padding: "1px 6px", borderRadius: 4, fontWeight: 700 }}>1er contacto</span>
+                                    : <span style={{ marginLeft: 6, fontSize: 10, background: "#EEF2FF", color: "#6366F1", padding: "1px 6px", borderRadius: 4, fontWeight: 700 }}>Recontacto {numero - 1}</span>
+                                  }
+                                </span>
+                                <span style={{ fontSize: 12, color: "#9CA3AF" }}>{formatFecha(c.fecha)}</span>
+                              </div>
+                              <p style={{ margin: 0, fontSize: 13, color: "#6B7280", lineHeight: 1.5 }}>{c.nota}</p>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {vista === "lista" && (
+              <div>
+                <div style={{ display: "flex", gap: 10, marginBottom: 16, flexWrap: "wrap" }}>
+                  <input type="text" placeholder="🔍 Buscar por nombre, destino o consulta..."
+                    value={busqueda} onChange={e => setBusqueda(e.target.value)}
+                    style={{ flex: 1, minWidth: 200, border: "1px solid #E5E7EB", borderRadius: 7, padding: "8px 12px", fontSize: 13, outline: "none" }} />
+                  <select value={filtroAsesor} onChange={e => setFiltroAsesor(e.target.value)}
+                    style={{ border: "1px solid #E5E7EB", borderRadius: 7, padding: "8px 12px", fontSize: 13, background: "#fff", minWidth: 150 }}>
+                    <option value="todos">Todos los asesores</option>
+                    {ASESORES.map(a => <option key={a}>{a}</option>)}
+                  </select>
+                  <select value={filtroEstado} onChange={e => setFiltroEstado(e.target.value)}
+                    style={{ border: "1px solid #E5E7EB", borderRadius: 7, padding: "8px 12px", fontSize: 13, background: "#fff" }}>
+                    <option value="todos">Todos los estados</option>
+                    {Object.entries(ESTADOS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+                  </select>
+                </div>
+                {consultasFiltradas.length === 0 ? (
+                  <div style={{ textAlign: "center", padding: "50px 0", color: "#9CA3AF", fontSize: 14 }}>
+                    <div style={{ fontSize: 32, marginBottom: 8 }}>✈️</div>
+                    {consultas.length === 0 ? "Todavía no hay consultas cargadas. ¡Agregá la primera!" : "No se encontraron consultas con los filtros aplicados."}
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    {consultasFiltradas.map(c => {
+                      const est = ESTADOS[c.estado];
+                      const status = getCadenciaStatus(c);
+                      const ultimoContacto = (c.contactos||[]).length > 0 ? c.contactos[c.contactos.length - 1] : null;
+                      const atrasado = status?.atrasado;
+                      const contactarHoy = status && !atrasado && status.diasHastaProximo === 0;
+                      return (
+                        <div key={c.id} onClick={() => abrirDetalle(c)} style={{
+                          background: "#fff", borderRadius: 10, padding: "14px 18px",
+                          boxShadow: "0 1px 3px rgba(0,0,0,0.06)", cursor: "pointer",
+                          border: atrasado ? "1px solid #FCA5A5" : contactarHoy ? "1px solid #FCD34D" : "1px solid transparent",
+                        }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+                            <div style={{ flex: 1, minWidth: 180 }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 3, flexWrap: "wrap" }}>
+                                <span style={{ fontWeight: 700, fontSize: 14 }}>{c.nombre}</span>
+                                {atrasado && <span style={{ fontSize: 10, background: "#FEE2E2", color: "#DC2626", padding: "1px 6px", borderRadius: 4, fontWeight: 700 }}>🔴 Atrasado {status.diasAtraso}d</span>}
+                                {contactarHoy && <span style={{ fontSize: 10, background: "#FEF9C3", color: "#854D0E", padding: "1px 6px", borderRadius: 4, fontWeight: 700 }}>📌 Contactar hoy</span>}
+                              </div>
+                              <div style={{ fontSize: 12, color: "#6B7280" }}>
+                                {c.destino && <span style={{ background: "#EEF2FF", color: "#6366F1", borderRadius: 3, padding: "0 5px", fontWeight: 600, marginRight: 6, fontSize: 11 }}>✈ {c.destino}</span>}
+                                {c.asesor}
+                              </div>
+                            </div>
+                            {status && (
+                              <div style={{ display: "flex", alignItems: "center", gap: 3 }}>
+                                {CADENCIA.slice(1).map((paso, i) => {
+                                  const hecho = status.pasoReal >= i + 1;
+                                  const pendienteAtrasado = !hecho && status.atrasado && i + 1 <= status.pasoEsperado;
+                                  return (
+                                    <div key={i} title={paso.label} style={{ width: 16, height: 16, borderRadius: "50%", background: hecho ? "#6366F1" : pendienteAtrasado ? "#FEE2E2" : "#E5E7EB", border: `1.5px solid ${hecho ? "#6366F1" : pendienteAtrasado ? "#EF4444" : "#D1D5DB"}`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 8, color: hecho ? "#fff" : "#9CA3AF", fontWeight: 700 }}>
+                                      {hecho ? "✓" : ""}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            <div style={{ textAlign: "center", minWidth: 80 }}>
+                              <div style={{ fontSize: 10, color: "#9CA3AF" }}>Último contacto</div>
+                              <div style={{ fontSize: 12, fontWeight: 600, color: ultimoContacto ? "#374151" : "#F59E0B" }}>
+                                {ultimoContacto ? formatFecha(ultimoContacto.fecha) : "Sin contactar"}
+                              </div>
+                            </div>
+                            <div style={{ background: est.bg, color: est.color, borderRadius: 6, padding: "4px 10px", fontSize: 11, fontWeight: 600, whiteSpace: "nowrap" }}>{est.label}</div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
